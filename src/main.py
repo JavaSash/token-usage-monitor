@@ -8,6 +8,7 @@ from src.thresholds import enqueue,deliver
 from src.notifier import Telegram
 from src.forecast import rate,forecast
 from src.commands import poll_commands
+from src.adaptive import adaptive_rate
 
 def fmt_time(ts):
     return datetime.fromtimestamp(ts).astimezone().strftime("%d.%m %H:%M %Z")
@@ -17,11 +18,16 @@ def describe(s,wid):
     samples=s.history(wid)
     ts,used=samples[-1]
     speed=rate([x for x in samples if x[0]>=ts-(3600 if minutes==300 else 604800)])
-    f=forecast(used,reset,time.time(),speed)
+    now=time.time()
+    rows=s.db.execute("SELECT s.ts,s.used,s.window_id FROM samples s JOIN windows w ON w.id=s.window_id WHERE w.minutes=? AND s.ts>=? ORDER BY s.ts",(minutes,now-90*86400)).fetchall()
+    adaptive=adaptive_rate(rows,now,reset)
+    if adaptive is not None:
+        speed=adaptive
+    f=forecast(used,reset,now,speed)
     text=f"{'5 часов' if minutes==300 else 'Неделя'}: {used:g}% | остаток {100-used:g}%\nСброс: {fmt_time(reset)}\nЗамер: {fmt_time(ts)}"
     if f["balance"] is not None:
         b=f["balance"]
-        text+=f"\nСкорость: {speed:.2f} п.п./ч\nПрогноз {'остатка' if b>=0 else 'дефицита'}: {abs(b):.1f} п.п."
+        text+=f"\nМодель: {'адаптивная' if adaptive is not None else 'линейная'}\nСкорость: {speed:.2f} п.п./ч\nПрогноз {'остатка' if b>=0 else 'дефицита'}: {abs(b):.1f} п.п."
         if b<0 and f["exhaust_at"]:
             text+="\nИсчерпание: "+fmt_time(f["exhaust_at"])
     else:
